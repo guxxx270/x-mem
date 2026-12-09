@@ -167,3 +167,35 @@ func TestUsageIsRecorded(t *testing.T) {
 		t.Fatalf("usage: %s", data)
 	}
 }
+
+// The per-message and per-tool-call hooks use memory only: with a knowledge
+// base registered they still answer from memory, and never load (or build)
+// its index. The session-start hook does, once, which is also what notices
+// new documents.
+func TestHotHooksLeaveTheKnowledgeBaseAlone(t *testing.T) {
+	home, proj := setup(t)
+	kb := t.TempDir()
+	os.WriteFile(filepath.Join(kb, "订单服务设计.md"), []byte("# 订单服务设计\n\n订单服务的数据库选型讨论：PostgreSQL 还是 MySQL。\n"), 0o644)
+	cfg, _ := json.Marshal(map[string]any{"kb": []string{kb}})
+	os.WriteFile(filepath.Join(home, "config.json"), cfg, 0o644)
+	metas := func() int {
+		m, _ := filepath.Glob(filepath.Join(home, "state", "index-*.meta"))
+		return len(m)
+	}
+
+	ctx := context(t, runHook(t, "prompt", "kb1", "订单服务用什么数据库？", proj))
+	if !strings.Contains(ctx, "PostgreSQL 16") || strings.Contains(ctx, "选型讨论") {
+		t.Fatalf("want the memory note and nothing from the knowledge base, got:\n%s", ctx)
+	}
+	in, _ := json.Marshal(Input{SessionID: "kb1", Cwd: proj, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"git push origin main"}`)})
+	if out := Run("guard", strings.NewReader(string(in)), time.Now()); !strings.Contains(out, "推送前跑全量测试") {
+		t.Fatalf("the rule should still be shown before git push, got %s", out)
+	}
+	if n := metas(); n != 1 {
+		t.Fatalf("prompt and guard should have opened the memory index only, found %d index files", n)
+	}
+	runHook(t, "start", "kb1", "", proj)
+	if n := metas(); n != 2 {
+		t.Fatalf("session start opens the knowledge base too, found %d index files", n)
+	}
+}

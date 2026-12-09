@@ -184,3 +184,58 @@ func TestUnreadableDocumentIsReported(t *testing.T) {
 	}
 	t.Fatal("bad pdf not listed")
 }
+
+// Two hand-edited notes that supersede each other have no current version;
+// following the chain must stop instead of going round forever.
+func TestSupersedeCycleHasNoCurrentVersion(t *testing.T) {
+	l, _ := setup(t)
+	dir := filepath.Join(l.Personal, "notes")
+	write(t, filepath.Join(dir, "x.md"), "---\nid: x\ntitle: 甲方案\nrelations:\n  - op: \"@supersedes\"\n    target: y\n  - op: \"@relates_to\"\n    target: a\n---\n甲方案。\n")
+	write(t, filepath.Join(dir, "y.md"), "---\nid: y\ntitle: 乙方案\nrelations:\n  - op: \"@supersedes\"\n    target: x\n---\n乙方案。\n")
+	ix, err := index.Open(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	done := make(chan []*index.Doc, 1)
+	go func() { done <- ix.Neighbours(ix.Lookup("a")) }()
+	select {
+	case got := <-done:
+		if len(got) != 0 {
+			t.Fatalf("a cycle has no note in force to lead to, got %d", len(got))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Neighbours did not return: it is following the cycle")
+	}
+	if len(ix.Lookup("x").Problems) == 0 {
+		t.Fatal("the cycle should be reported")
+	}
+}
+
+// A replacement dated in the future leaves the current note in force until
+// its day comes.
+func TestFutureDatedReplacementWaits(t *testing.T) {
+	l, _ := setup(t)
+	dir := filepath.Join(l.Personal, "notes")
+	replacement := func(from string) string {
+		return "---\nid: b\ntitle: 发版日改\nvalid_from: " + from + "\nrelations:\n  - op: \"@supersedes\"\n    target: a\n---\n每周二上午发版。\n"
+	}
+	write(t, filepath.Join(dir, "b.md"), replacement(time.Now().AddDate(1, 0, 0).Format("2006-01-02")))
+	ix, err := index.Open(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := ix.Lookup("a"), ix.Lookup("b"); !a.Active || b.Active {
+		t.Fatalf("before its day: old active=%v (%s), new active=%v", a.Active, a.Reason, b.Active)
+	}
+	ix.Close()
+
+	write(t, filepath.Join(dir, "b.md"), replacement(time.Now().AddDate(0, 0, -1).Format("2006-01-02")))
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(filepath.Join(dir, "b.md"), future, future)
+	ix, _ = index.Open(l)
+	defer ix.Close()
+	if a, b := ix.Lookup("a"), ix.Lookup("b"); a.Active || !b.Active || a.SupersededBy != "b" {
+		t.Fatalf("once in force: old active=%v, new active=%v, superseded by %q", a.Active, b.Active, a.SupersededBy)
+	}
+}

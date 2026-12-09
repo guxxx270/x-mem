@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -439,28 +440,39 @@ func (in installer) jsonKey(path string, keyPath []string, value any) error {
 		if value == nil {
 			delete(vals, top)
 		} else {
-			b, _ := json.Marshal(value)
+			b, err := marshalPlain(value)
+			if err != nil {
+				return err
+			}
 			if _, ok := vals[top]; !ok {
 				keys = append(keys, top)
 			}
 			vals[top] = b
 		}
 	} else {
-		inner := map[string]any{}
-		if v, ok := vals[top]; ok {
-			if err := json.Unmarshal(v, &inner); err != nil {
+		// The entries beside ours keep their order and their text.
+		var innerKeys []string
+		inner := map[string]json.RawMessage{}
+		if v, ok := vals[top]; !ok {
+			keys = append(keys, top)
+		} else if !isNull(v) {
+			if innerKeys, inner, err = orderedObject(v); err != nil {
 				return fmt.Errorf("%s 里的 %s 读不懂，没有改动", path, top)
 			}
-		} else {
-			keys = append(keys, top)
 		}
 		if value == nil {
 			delete(inner, keyPath[1])
 		} else {
-			inner[keyPath[1]] = value
+			b, err := marshalPlain(value)
+			if err != nil {
+				return err
+			}
+			if _, ok := inner[keyPath[1]]; !ok {
+				innerKeys = append(innerKeys, keyPath[1])
+			}
+			inner[keyPath[1]] = b
 		}
-		b, _ := json.Marshal(inner)
-		vals[top] = b
+		vals[top] = encodeOrdered(innerKeys, inner)
 	}
 	backup, err := writeOrdered(path, raw, keys, vals)
 	if err != nil {
@@ -553,52 +565,127 @@ func mergeHooks(path string, ours map[string]any, remove bool, drop string) (bac
 	if err != nil {
 		return "", 0, fmt.Errorf("%s 不是合法的 JSON，没有改动：%v", path, err)
 	}
-	hooks := map[string]any{}
-	if v, ok := vals["hooks"]; ok {
-		if err := json.Unmarshal(v, &hooks); err != nil {
+	// Events and groups are kept as raw JSON in file order, so another
+	// tool's hooks come out exactly as they went in: same order, same keys,
+	// and > or & in a command not turned into \u003e and \u0026.
+	var events []string
+	hooks := map[string]json.RawMessage{}
+	if v, ok := vals["hooks"]; !ok {
+		keys = append(keys, "hooks")
+	} else if !isNull(v) {
+		if events, hooks, err = orderedObject(v); err != nil {
 			return "", 0, fmt.Errorf("%s 里的 hooks 读不懂，没有改动：%v", path, err)
 		}
-	} else {
-		keys = append(keys, "hooks")
 	}
-	for event, list := range hooks {
-		groups, ok := list.([]any)
-		if !ok {
-			continue
+	for _, event := range events {
+		var groups []json.RawMessage
+		if isNull(hooks[event]) || json.Unmarshal(hooks[event], &groups) != nil {
+			continue // not a list of groups: not ours to touch
 		}
-		var kept []any
-		for _, g := range groups {
+		kept := make([]json.RawMessage, 0, len(groups))
+		for _, rawGroup := range groups {
+			var g any
+			if json.Unmarshal(rawGroup, &g) != nil {
+				kept = append(kept, rawGroup)
+				continue
+			}
 			if isOurHook(g) {
 				continue
 			}
 			if pat != "" {
-				var n int
-				if g, n = withoutTool(g, pat); n > 0 {
+				if rest, n := withoutTool(g, pat); n > 0 {
 					dropped += n
-					if g == nil {
+					if rest == nil {
 						continue
+					}
+					if rawGroup, err = marshalPlain(rest); err != nil {
+						return "", 0, err
 					}
 				}
 			}
-			kept = append(kept, g)
+			kept = append(kept, rawGroup)
 		}
 		if len(kept) == 0 {
 			delete(hooks, event)
-		} else {
-			hooks[event] = kept
+		} else if hooks[event], err = marshalPlain(kept); err != nil {
+			return "", 0, err
 		}
 	}
-	for event, group := range ours {
-		list, _ := hooks[event].([]any)
-		hooks[event] = append(list, group)
+	for _, event := range eventOrder(ours) {
+		var groups []json.RawMessage
+		if v, ok := hooks[event]; ok {
+			_ = json.Unmarshal(v, &groups)
+		}
+		group, err := marshalPlain(ours[event])
+		if err != nil {
+			return "", 0, err
+		}
+		if hooks[event], err = marshalPlain(append(groups, group)); err != nil {
+			return "", 0, err
+		}
+		if !slices.Contains(events, event) {
+			events = append(events, event)
+		}
 	}
-	hv, err := json.Marshal(hooks)
-	if err != nil {
-		return "", 0, err
-	}
-	vals["hooks"] = hv
+	vals["hooks"] = encodeOrdered(events, hooks)
 	backup, err = writeOrdered(path, raw, keys, vals)
 	return backup, dropped, err
+}
+
+// eventOrder lists the events we add in the order a session meets them
+// (a new hooks file reads top to bottom), any others after, by name.
+func eventOrder(ours map[string]any) []string {
+	var out []string
+	for _, e := range []string{"SessionStart", "UserPromptSubmit", "PreInvocation", "PreToolUse", "Stop"} {
+		if _, ok := ours[e]; ok {
+			out = append(out, e)
+		}
+	}
+	var rest []string
+	for e := range ours {
+		if !slices.Contains(out, e) {
+			rest = append(rest, e)
+		}
+	}
+	slices.Sort(rest)
+	return append(out, rest...)
+}
+
+func isNull(v json.RawMessage) bool { return string(bytes.TrimSpace(v)) == "null" }
+
+// marshalPlain is json.Marshal without HTML escaping: >, < and & stay as
+// written. Raw values inside (json.RawMessage) pass through unchanged.
+func marshalPlain(v any) (json.RawMessage, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// encodeOrdered writes a JSON object with its keys in the given order.
+func encodeOrdered(keys []string, vals map[string]json.RawMessage) json.RawMessage {
+	var buf bytes.Buffer
+	buf.WriteString("{")
+	n := 0
+	for _, k := range keys {
+		v, ok := vals[k]
+		if !ok {
+			continue
+		}
+		if n > 0 {
+			buf.WriteString(",")
+		}
+		kb, _ := marshalPlain(k)
+		buf.Write(kb)
+		buf.WriteString(":")
+		buf.Write(v)
+		n++
+	}
+	buf.WriteString("}")
+	return buf.Bytes()
 }
 
 // mentionsTool says whether a config entry matches pattern.
@@ -648,26 +735,8 @@ func withoutTool(g any, pattern string) (any, int) {
 // writeOrdered writes a JSON object with its keys in the given order,
 // backing up what was there.
 func writeOrdered(path string, raw []byte, keys []string, vals map[string]json.RawMessage) (backup string, err error) {
-	var buf bytes.Buffer
-	buf.WriteString("{")
-	n := 0
-	for _, k := range keys {
-		v, ok := vals[k]
-		if !ok {
-			continue
-		}
-		if n > 0 {
-			buf.WriteString(",")
-		}
-		kb, _ := json.Marshal(k)
-		buf.Write(kb)
-		buf.WriteString(":")
-		buf.Write(v)
-		n++
-	}
-	buf.WriteString("}")
 	var pretty bytes.Buffer
-	if err := json.Indent(&pretty, buf.Bytes(), "", "  "); err != nil {
+	if err := json.Indent(&pretty, encodeOrdered(keys, vals), "", "  "); err != nil {
 		return "", err
 	}
 	pretty.WriteString("\n")

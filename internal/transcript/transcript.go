@@ -431,6 +431,46 @@ func longestRun(s string) string {
 	return best
 }
 
+// longestWord is the longest stretch of ASCII letters and digits in s,
+// lower-cased: the same pre-filter for a quote with no Chinese in it. Such
+// a stretch is never escaped in JSON, so apart from letter case it is in
+// the file as typed.
+func longestWord(s string) string {
+	best, start := "", -1
+	flush := func(end int) {
+		if start >= 0 && end-start > len(best) {
+			best = s[start:end]
+		}
+		start = -1
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			if start < 0 {
+				start = i
+			}
+		} else {
+			flush(i)
+		}
+	}
+	flush(len(s))
+	if len(best) < 4 {
+		return ""
+	}
+	return strings.ToLower(best)
+}
+
+// containsWord reports whether data holds word (already lower-cased ASCII)
+// in any letter case. It lower-cases data in place.
+func containsWord(data []byte, word string) bool {
+	for i, c := range data {
+		if c >= 'A' && c <= 'Z' {
+			data[i] = c + 'a' - 'A'
+		}
+	}
+	return bytes.Contains(data, []byte(word))
+}
+
 // Found is where a quote was found.
 type Found struct {
 	Session string // "<client>:<session id>"
@@ -448,13 +488,22 @@ func FindQuote(quote string, within time.Duration) (Found, bool) {
 	if len([]rune(q)) < 4 {
 		return Found{}, false
 	}
-	key := longestRun(quote)
+	key, word := longestRun(quote), ""
+	if key == "" {
+		word = longestWord(quote)
+	}
 	for _, p := range Recent(within, 300) {
 		// Session files can be large: skip the ones that cannot contain the
 		// quote before parsing any JSON.
-		if key != "" {
+		if key != "" || word != "" {
 			data, err := os.ReadFile(p)
-			if err != nil || !bytes.Contains(data, []byte(key)) {
+			if err != nil {
+				continue
+			}
+			if key != "" && !bytes.Contains(data, []byte(key)) {
+				continue
+			}
+			if word != "" && !containsWord(data, word) {
 				continue
 			}
 		}

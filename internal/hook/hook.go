@@ -184,10 +184,14 @@ func run(event string, in Input, l config.Layers, now time.Time) (string, error)
 }
 
 func start(in Input, l config.Layers, now time.Time) (string, error) {
+	// The whole index, once a session: nothing from the knowledge base is
+	// listed, but this is where documents added to it since are noticed and
+	// handed to the background reader.
 	ix, err := index.Open(l)
 	if err != nil {
 		return "", err
 	}
+	defer ix.Close()
 	var rules, skills, recent []*index.Doc
 	cutoff := now.AddDate(0, 0, -30).Format("2006-01-02")
 	var others []*index.Doc
@@ -268,10 +272,12 @@ func prompt(in Input, l config.Layers, now time.Time) (string, error) {
 	if st.OptOut || strings.TrimSpace(in.Prompt) == "" || utf8.RuneCountInString(in.Prompt) > MaxPromptRunes || looksLikePaste(in.Prompt) {
 		return "", nil
 	}
-	ix, err := index.Open(l)
+	// Only memory is ever injected, so the knowledge base is not loaded.
+	ix, err := index.OpenMemory(l)
 	if err != nil {
 		return "", err
 	}
+	defer ix.Close()
 	res := recall.Search(ix, in.Prompt, recall.Options{Limit: 5, Now: now, NoRelated: true})
 	if res.Tier != recall.Direct {
 		return "", nil
@@ -330,7 +336,7 @@ func guardHook(in Input, l config.Layers) (string, error) {
 	if in.ToolName == "" {
 		return "", nil
 	}
-	ix, err := index.Open(l)
+	ix, err := index.OpenMemory(l) // rules live in memory, never in the knowledge base
 	if err != nil {
 		return "", err
 	}

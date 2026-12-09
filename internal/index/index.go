@@ -154,6 +154,16 @@ func Open(l config.Layers) (*Index, error) {
 	return ix, nil
 }
 
+// OpenMemory loads the memory alone (personal and project notes), leaving
+// the knowledge base where it is. The per-message and per-tool-call hooks
+// only ever use memory, and they run all the time: they should not pay for
+// loading the index of every document, or for rebuilding it when a file in
+// a knowledge-base folder changes.
+func OpenMemory(l config.Layers) (*Index, error) {
+	l.KB = nil
+	return Open(l)
+}
+
 // KBLayers is the knowledge-base part of a set of layers.
 func KBLayers(l config.Layers) config.Layers {
 	return config.Layers{Home: l.Home, State: l.State, KB: l.KB}
@@ -546,6 +556,11 @@ func (ix *part) link(today string, kb bool) {
 		if d.note.Status == "draft" || d.Layer == "kb" {
 			continue
 		}
+		// A note dated in the future replaces nothing until its day comes:
+		// otherwise neither it nor the note it replaces would hold today.
+		if from := datePart(d.note.ValidFrom); from != "" && from > today {
+			continue
+		}
 		for _, r := range d.Relations {
 			t := lookupIn(ix.Docs, r.Target)
 			switch {
@@ -845,7 +860,12 @@ func (ix *Index) Neighbours(d *Doc) []*Doc {
 	var out []*Doc
 	seen := map[*Doc]bool{d: true}
 	add := func(t *Doc) {
-		for t != nil && !t.Active && t.SupersededBy != "" {
+		// A chain longer than the store is a cycle (two hand-edited notes
+		// that supersede each other): it has no current version.
+		for hops := 0; t != nil && !t.Active && t.SupersededBy != ""; hops++ {
+			if hops > len(ix.Docs) {
+				return
+			}
 			t = ix.Lookup(t.SupersededBy)
 		}
 		if t != nil && !seen[t] && t.Active && t.Layer != "kb" {

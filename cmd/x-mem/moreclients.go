@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -217,58 +218,74 @@ func (in installer) cursorHooks(path string) error {
 		keys = append([]string{"version"}, keys...)
 		vals["version"] = json.RawMessage("1")
 	}
-	hooks := map[string]any{}
+	// Events and entries are kept as raw JSON in file order, as in mergeHooks:
+	// another tool's hooks come out exactly as they went in.
+	var events []string
+	hooks := map[string]json.RawMessage{}
 	if v, ok := vals["hooks"]; ok {
-		if err := json.Unmarshal(v, &hooks); err != nil {
-			return fmt.Errorf("%s 里的 hooks 读不懂，没有改动：%v", path, err)
+		if !isNull(v) {
+			if events, hooks, err = orderedObject(v); err != nil {
+				return fmt.Errorf("%s 里的 hooks 读不懂，没有改动：%v", path, err)
+			}
 		}
 	} else if !in.remove {
 		keys = append(keys, "hooks")
 	}
 	pat := strings.ToLower(strings.TrimSpace(in.drop))
 	dropped := 0
-	for ev, list := range hooks {
-		arr, ok := list.([]any)
-		if !ok {
-			continue
+	for _, ev := range events {
+		var items []json.RawMessage
+		if isNull(hooks[ev]) || json.Unmarshal(hooks[ev], &items) != nil {
+			continue // not a list of hooks: not ours to touch
 		}
-		var kept []any
-		for _, item := range arr {
-			if isOurHook(item) {
-				continue
+		kept := make([]json.RawMessage, 0, len(items))
+		for _, rawItem := range items {
+			var item any
+			if json.Unmarshal(rawItem, &item) == nil {
+				if isOurHook(item) {
+					continue
+				}
+				if pat != "" && mentionsTool(item, pat) {
+					dropped++
+					continue
+				}
 			}
-			if pat != "" && mentionsTool(item, pat) {
-				dropped++
-				continue
-			}
-			kept = append(kept, item)
+			kept = append(kept, rawItem)
 		}
 		if len(kept) == 0 {
 			delete(hooks, ev)
-		} else {
-			hooks[ev] = kept
+		} else if hooks[ev], err = marshalPlain(kept); err != nil {
+			return err
 		}
 	}
 	if !in.remove {
-		entry := func(ev string) map[string]any {
-			return map[string]any{
-				"command": shellQuote(in.exe) + " hook " + ev + " --client cursor",
+		for _, ours := range [][2]string{
+			{"sessionStart", "start"},
+			{"beforeSubmitPrompt", "prompt"},
+			{"beforeShellExecution", "guard"},
+			{"stop", "stop"},
+		} {
+			ev := ours[0]
+			item, err := marshalPlain(map[string]any{
+				"command": shellQuote(in.exe) + " hook " + ours[1] + " --client cursor",
 				"timeout": 5,
+			})
+			if err != nil {
+				return err
+			}
+			var items []json.RawMessage
+			if v, ok := hooks[ev]; ok {
+				_ = json.Unmarshal(v, &items)
+			}
+			if hooks[ev], err = marshalPlain(append(items, item)); err != nil {
+				return err
+			}
+			if !slices.Contains(events, ev) {
+				events = append(events, ev)
 			}
 		}
-		ours := map[string]map[string]any{
-			"sessionStart":         entry("start"),
-			"beforeSubmitPrompt":   entry("prompt"),
-			"beforeShellExecution": entry("guard"),
-			"stop":                 entry("stop"),
-		}
-		for ev, item := range ours {
-			arr, _ := hooks[ev].([]any)
-			hooks[ev] = append(arr, item)
-		}
 	}
-	hv, _ := json.Marshal(hooks)
-	vals["hooks"] = hv
+	vals["hooks"] = encodeOrdered(events, hooks)
 	backup, err := writeOrdered(path, raw, keys, vals)
 	if err != nil {
 		return err
