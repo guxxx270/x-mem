@@ -24,7 +24,7 @@ func Describe(p *Proposal, err error) string {
 		if err != nil {
 			fmt.Fprintf(&b, "这次没写成：%v\n下次写入时会重试；也可以运行 x-mem writer --once\n", err)
 		} else {
-			b.WriteString("另一个写入正在进行，稍后会自动写入\n")
+			b.WriteString("另一个写入正在进行；下次写入时会一起写进去，也可以运行 x-mem writer --once\n")
 		}
 	case Rejected:
 		fmt.Fprintf(&b, "没有写入（提案 %s）：\n", p.ID)

@@ -85,3 +85,73 @@ func TestInstallDSHCursorGrok(t *testing.T) {
 		t.Fatalf("grok after remove: %s", grokCfg)
 	}
 }
+
+// Cursor's hooks file is shared with other tools: what they wrote stays as
+// written (order, keys, > and &), and a second run changes nothing.
+func TestCursorHooksLeavesOtherHooksAsWritten(t *testing.T) {
+	cur := t.TempDir()
+	t.Setenv("X_MEM_CURSOR_DIR", cur)
+	path := filepath.Join(cur, "hooks.json")
+	before := `{
+  "version": 1,
+  "hooks": {
+    "stop": [
+      {
+        "timeout": 9,
+        "command": "say done > /dev/null 2>&1 && echo ok"
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "fmt <file>"
+      }
+    ],
+    "beforeMCPExecution": null
+  }
+}
+`
+	os.WriteFile(path, []byte(before), 0o644)
+	in := installer{exe: "/opt/x-mem", apply: true}
+	if err := in.cursorHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	s := string(raw)
+	for _, want := range []string{
+		`"command": "say done > /dev/null 2>&1 && echo ok"`,
+		`"command": "fmt <file>"`,
+		`"beforeMCPExecution": null`,
+		"hook start --client cursor", "hook prompt --client cursor", "hook guard --client cursor", "hook stop --client cursor",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %s in:\n%s", want, s)
+		}
+	}
+	at := -1
+	for _, p := range []string{`"version"`, `"stop"`, `"timeout": 9`, `"command": "say done`, "hook stop --client cursor",
+		`"afterFileEdit"`, `"beforeMCPExecution"`, `"sessionStart"`, `"beforeSubmitPrompt"`, `"beforeShellExecution"`} {
+		i := strings.Index(s, p)
+		if i < 0 || i < at {
+			t.Fatalf("%s is out of place in:\n%s", p, s)
+		}
+		at = i
+	}
+
+	if err := in.cursorHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := os.ReadFile(path)
+	baks, _ := filepath.Glob(path + ".x-mem-bak-*")
+	if string(again) != s || len(baks) != 1 {
+		t.Fatalf("second run should change nothing and make no backup (%d backups):\n%s", len(baks), again)
+	}
+
+	rm := installer{exe: "/opt/x-mem", apply: true, remove: true}
+	if err := rm.cursorHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(path)
+	if s = string(raw); s != before {
+		t.Fatalf("after remove the file should be what it was:\n%s", s)
+	}
+}

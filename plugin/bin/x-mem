@@ -5,6 +5,34 @@
 # first run puts the one for this machine at ~/.x-mem/bin/x-mem, which every
 # app, the command line and the capture job then share; a newer plugin
 # replaces it, an older one never does. Then it runs it.
+home="${X_MEM_HOME:-$HOME/.x-mem}"
+
+run() { # run the program $1 with the arguments this script was given
+  dst=$1
+  shift
+  # Codex runs the same hooks file as Claude Code and says so with PLUGIN_ROOT.
+  if [ "$1" = hook ] && [ -n "$PLUGIN_ROOT" ]; then
+    case " $* " in *" --client "*) ;; *) set -- "$@" --client codex ;; esac
+  fi
+  exec "$dst" "$@"
+}
+
+# The usual case, with no other program started: the version this plugin
+# carries is the one installed, so there is nothing to unpack. Hooks come
+# through here for every message and every tool call; uname, cat and the rest
+# below are only for the first run of a new version.
+case $0 in
+  */*) here=${0%/*} ;;
+  *) here=. ;;
+esac
+want= have=
+{ read -r want < "$here/../libexec/VERSION"; } 2>/dev/null
+{ read -r have < "$home/bin/.version"; } 2>/dev/null
+if [ -n "$want" ] && [ "$want" = "$have" ]; then
+  [ -x "$home/bin/x-mem" ] && run "$home/bin/x-mem" "$@"
+  [ -x "$home/bin/x-mem.exe" ] && run "$home/bin/x-mem.exe" "$@"
+fi
+
 dir=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd -P) || exit 0
 
 case "$(uname -s 2>/dev/null)" in
@@ -19,7 +47,6 @@ case "$(uname -m 2>/dev/null)" in
   *) arch=unknown ;;
 esac
 
-home="${X_MEM_HOME:-$HOME/.x-mem}"
 dst="$home/bin/x-mem$exe"
 want=$(cat "$dir/libexec/VERSION" 2>/dev/null)
 have=$(cat "$home/bin/.version" 2>/dev/null)
@@ -50,8 +77,4 @@ if [ ! -x "$dst" ]; then
   exit 1
 fi
 
-# Codex runs the same hooks file as Claude Code and says so with PLUGIN_ROOT.
-if [ "$1" = hook ] && [ -n "$PLUGIN_ROOT" ]; then
-  case " $* " in *" --client "*) ;; *) set -- "$@" --client codex ;; esac
-fi
-exec "$dst" "$@"
+run "$dst" "$@"

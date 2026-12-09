@@ -72,10 +72,12 @@ func New(l config.Layers) *Writer {
 // message that asked for the note may not be on disk yet.
 func retryFind(q string, within time.Duration) (transcript.Found, bool) {
 	for i := 0; i < 3; i++ {
+		if i > 0 {
+			time.Sleep(700 * time.Millisecond)
+		}
 		if f, ok := transcript.FindQuote(q, within); ok {
 			return f, true
 		}
-		time.Sleep(700 * time.Millisecond)
 	}
 	return transcript.Found{}, false
 }
@@ -98,7 +100,8 @@ func (w *Writer) Submit(p *Proposal) (*Proposal, error) {
 		p.Source = "cli"
 	}
 	// An agent's MCP server may run outside the project: the session the
-	// quote came from says which folder the user was working in.
+	// quote came from says which folder the user was working in. This is the
+	// one place the session files are searched; check goes by what it found.
 	if p.Source == "mcp" && len([]rune(transcript.Norm(p.Quote))) >= 4 {
 		if f, ok := w.FindQuote(p.Quote, time.Duration(w.Settings.QuoteWindowHours)*time.Hour); ok {
 			p.Session, p.QuoteAt, p.quoteFound = f.Session, f.Time, true
@@ -130,11 +133,26 @@ func (w *Writer) Submit(p *Proposal) (*Proposal, error) {
 	}
 	lock, err := Acquire(w.L.State, 5*time.Second)
 	if err != nil {
-		return p, nil // the next writer run picks it up
+		return p, nil // the next write picks it up
 	}
 	defer lock.Release()
+	w.retryQueuedLocked(p.ID)
 	err = w.applyLocked(p)
 	return p, err
+}
+
+// retryQueuedLocked writes the proposals an earlier write left queued (the
+// lock was taken, or the commit failed), oldest first, before the one in
+// hand. Without it they would wait for a writer run, which nothing starts
+// unless session capture is on. One that fails again stays queued with its
+// reason; it does not get in the way of the write in hand. The caller holds
+// the lock.
+func (w *Writer) retryQueuedLocked(except string) {
+	for _, q := range w.inbox().List(Queued) {
+		if q.ID != except {
+			_ = w.applyLocked(q)
+		}
+	}
 }
 
 // normalize fills defaults and replaces secrets before anything is stored.
@@ -268,15 +286,12 @@ func (w *Writer) check(p *Proposal, ix *index.Index, verifyQuote bool) []string 
 		case "mcp":
 			if len([]rune(transcript.Norm(p.Quote))) < 4 {
 				add("缺少你的原话（quote）：自动写入必须带上你在会话里说过的话")
-			} else if p.quoteFound {
-				// found in Submit
-			} else if f, ok := w.FindQuote(p.Quote, time.Duration(w.Settings.QuoteWindowHours)*time.Hour); !ok {
-				// Not in any session file on this machine: Claude's desktop
-				// app keeps its chats elsewhere, and an agent may have
-				// reworded what you said. Nothing is written until you say so.
+			} else if !p.quoteFound {
+				// Submit looked and it is in no session file on this machine:
+				// Claude's desktop app keeps its chats elsewhere, and an agent
+				// may have reworded what you said. Nothing is written until
+				// you say so.
 				unverified = true
-			} else {
-				p.Session, p.QuoteAt = f.Session, f.Time
 			}
 		}
 	}
@@ -358,6 +373,11 @@ func (w *Writer) Approve(id, supersedes, line string) (*Proposal, error) {
 		return p, err
 	}
 	defer lock.Release()
+	// Another writer may have written it while this one waited for the lock.
+	if cur, err := in.Load(p.ID); err == nil && cur.Status == Applied {
+		return cur, fmt.Errorf("提案 %s 已经写入过了（run %s）", cur.ID, cur.Run)
+	}
+	w.retryQueuedLocked(p.ID)
 	ix, err := index.Open(w.layers(p))
 	if err != nil {
 		return p, err
@@ -396,8 +416,7 @@ func (w *Writer) Reject(id, reason string) (*Proposal, error) {
 // ProcessQueue writes every queued proposal. It returns how many it wrote;
 // ErrBusy means another writer is at it.
 func (w *Writer) ProcessQueue() (int, error) {
-	queued := w.inbox().List(Queued)
-	if len(queued) == 0 {
+	if len(w.inbox().List(Queued)) == 0 {
 		return 0, nil
 	}
 	lock, err := Acquire(w.L.State, 0)
@@ -405,6 +424,8 @@ func (w *Writer) ProcessQueue() (int, error) {
 		return 0, err
 	}
 	defer lock.Release()
+	// Listed again under the lock: another writer may have got to them since.
+	queued := w.inbox().List(Queued)
 	n := 0
 	var errs []string
 	for _, p := range queued {
@@ -602,8 +623,12 @@ func commit(root string, paths []string, msg string) error {
 	if out, _ := exec.Command("git", "-C", root, "config", "user.email").Output(); strings.TrimSpace(string(out)) == "" {
 		ident = []string{"-c", "user.name=x-mem", "-c", "user.email=x-mem@localhost"}
 	}
+	// x-mem's own commits are not signed, as they skip your hooks: a signing
+	// key that needs a passphrase or a touch cannot be asked for from a hook
+	// or a background run, and every write would fail.
+	base := append([]string{"-C", root, "-c", "commit.gpgsign=false"}, ident...)
 	run := func(args ...string) error {
-		cmd := exec.Command("git", append(append([]string{"-C", root}, ident...), args...)...)
+		cmd := exec.Command("git", append(append([]string{}, base...), args...)...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
 			if msg == "" {

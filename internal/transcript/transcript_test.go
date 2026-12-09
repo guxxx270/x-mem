@@ -71,3 +71,29 @@ func TestThreeFormats(t *testing.T) {
 		}
 	}
 }
+
+// A quote with no Chinese in it is matched whatever its letter case, and
+// files that cannot hold it are skipped before any JSON is parsed.
+func TestEnglishQuote(t *testing.T) {
+	claude, _, _ := setup(t)
+	write(t, filepath.Join(claude, "-work-web", "s2.jsonl"),
+		`{"type":"user","sessionId":"s2","cwd":"/work/web","message":{"role":"user","content":"From now on use PNPM, never npm."}}`,
+		`{"type":"user","sessionId":"s2","message":{"role":"user","content":[{"type":"tool_result","content":"always deploy on Fridays"}]}}`)
+	write(t, filepath.Join(claude, "-work-api", "s3.jsonl"),
+		`{"type":"user","sessionId":"s3","cwd":"/work/api","message":{"role":"user","content":"帮我看一下这个报错"}}`)
+	f, ok := FindQuote("from now on use pnpm", time.Hour)
+	if !ok || f.Session != "claude:s2" || f.Cwd != "/work/web" {
+		t.Fatalf("got %+v %v", f, ok)
+	}
+	if f, ok := FindQuote("always deploy on Fridays", time.Hour); ok {
+		t.Fatalf("a tool result is not the user's words, found in %s", f.Path)
+	}
+	if _, ok := FindQuote("use yarn everywhere", time.Hour); ok {
+		t.Fatal("nobody said that")
+	}
+	for in, want := range map[string]string{"use PNPM, never npm": "never", "发版改到周二": "", "a b c": "", "x86_64 only": "only"} {
+		if got := longestWord(in); got != want {
+			t.Errorf("longestWord(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

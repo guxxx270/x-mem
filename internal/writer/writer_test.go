@@ -268,3 +268,68 @@ func TestApproveAll(t *testing.T) {
 		t.Fatalf("reject all: %d, pending %d", n, len(w.Pending()))
 	}
 }
+
+// A write that did not go through is retried by the next write, with no
+// writer run in between (nothing starts one unless session capture is on).
+func TestQueuedIsRetriedByNextWrite(t *testing.T) {
+	w := setup(t)
+	lock := filepath.Join(w.L.Personal, ".git", "index.lock")
+	os.WriteFile(lock, nil, 0o644)
+	first, err := w.Submit(&Proposal{Source: "cli", Text: "打印机在三楼东侧"})
+	if err == nil || first.Status != Queued {
+		t.Fatalf("want queued with an error, got %s %v", first.Status, err)
+	}
+	os.Remove(lock)
+	second, err := w.Submit(&Proposal{Source: "cli", Text: "报销单每月五号前交"})
+	if err != nil || second.Status != Applied {
+		t.Fatalf("second write: %s %v", second.Status, err)
+	}
+	got, err := w.inbox().Load(first.ID)
+	if err != nil || got.Status != Applied || got.Run == "" {
+		t.Fatalf("the queued proposal should have been written too: %+v %v", got, err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(w.L.Personal, "notes"))
+	if len(entries) != 2 {
+		t.Fatalf("want both notes, found %d files", len(entries))
+	}
+	if n := strings.Count(git(t, w.L.Personal, "log", "--oneline"), "\n"); n != 2 {
+		t.Fatalf("want one commit per write, got %d", n)
+	}
+	if st := git(t, w.L.Personal, "status", "--porcelain"); strings.TrimSpace(st) != "" {
+		t.Fatalf("work tree should be clean:\n%s", st)
+	}
+}
+
+// Commit signing turned on with a key that cannot sign here (a passphrase,
+// a hardware key) must not stop notes from being written.
+func TestWritesWithoutSigningKey(t *testing.T) {
+	w := setup(t)
+	git(t, w.L.Personal, "config", "commit.gpgsign", "true")
+	git(t, w.L.Personal, "config", "gpg.program", "false")
+	p, err := w.Submit(&Proposal{Source: "cli", Text: "打印机在三楼东侧"})
+	if err != nil || p.Status != Applied {
+		t.Fatalf("want applied, got %s %v", p.Status, err)
+	}
+	if !strings.Contains(git(t, w.L.Personal, "log", "--oneline"), "x-mem:") {
+		t.Fatal("the write should be committed")
+	}
+}
+
+// The session files are searched once for a quote, found or not.
+func TestQuoteIsLookedUpOnce(t *testing.T) {
+	w := setup(t)
+	calls := 0
+	w.FindQuote = func(q string, _ time.Duration) (transcript.Found, bool) {
+		calls++
+		return transcript.Found{Session: "claude:test"}, strings.Contains(q, "我说过")
+	}
+	p, _ := w.Submit(&Proposal{Source: "mcp", Kind: "fact", Text: "打印机在三楼东侧", Quote: "打印机在三楼东侧啊"})
+	if p.Status != Review || !p.Unverified || calls != 1 {
+		t.Fatalf("not found: status %s, unverified %v, %d lookups", p.Status, p.Unverified, calls)
+	}
+	calls = 0
+	p, _ = w.Submit(&Proposal{Source: "mcp", Kind: "fact", Text: "午饭一般十二点去食堂", Quote: "我说过午饭十二点去食堂"})
+	if p.Status != Applied || p.Session != "claude:test" || calls != 1 {
+		t.Fatalf("found: status %s, session %q, %d lookups", p.Status, p.Session, calls)
+	}
+}
