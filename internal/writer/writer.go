@@ -284,6 +284,11 @@ func (w *Writer) check(p *Proposal, ix *index.Index, verifyQuote bool) []string 
 	if p.Source == "capture" && !w.Settings.AutoApplyCapture {
 		p.Review = "从会话里自动采集的，确认后才写入"
 	}
+	if p.Source == "capture" && p.Correction {
+		// auto_apply_capture is for what you said outright; this is someone
+		// else's wording of what a correction of yours meant.
+		p.Review = "从你对 agent 的纠正里整理出的教训，确认后才写入"
+	}
 	if p.Source == "skills" {
 		p.Review = "从你记下的经验里整理出的技能草稿，确认后才生效"
 	}

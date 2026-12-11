@@ -41,6 +41,9 @@ type Proposal struct {
 	Session string `json:"session,omitempty"`
 	QuoteAt string `json:"quote_at,omitempty"`
 	Context string `json:"context,omitempty"` // capture: the reply the user answered
+	// capture: worded by the host from the user correcting that reply, not
+	// something the user stated as a rule. It always waits for a yes.
+	Correction bool `json:"correction,omitempty"`
 
 	Supersedes  string   `json:"supersedes,omitempty"`
 	Relation    string   `json:"relation,omitempty"`
