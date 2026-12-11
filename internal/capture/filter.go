@@ -37,17 +37,51 @@ var (
 	fenceRe    = regexp.MustCompile("```")
 )
 
+// A correction is you telling the assistant that what it just did or said
+// was wrong. It rarely carries a signal word and is often short, so it is
+// recognised by how the message opens.
+var (
+	// A word of hesitation before the correction itself.
+	fillerRe = regexp.MustCompile(`(?i)^(?:[呃额嗯哎诶唉啊哦]+|等等|等一下|等下|停|stop|wait|h+m+|u[hm]+)(?:[，,。.！!…~～\s]+|$)`)
+
+	cnCorrectionLead = regexp.MustCompile(`^(?:` +
+		`(?:这样|这个|这)?不对` +
+		`|不是[，,。.！!：:、\s]|不是(?:这样|这个|这里|这么|让你|叫你|说|要)|我不是(?:让你|叫你|说|要)` +
+		`|(?:你|又)?(?:搞|弄|理解|写|改|放|用|看)错|你?错了` +
+		`|你又|你怎么(?:又|还|把|没|不|就|直接)|怎么又|又(?:忘|来了|是这样|把|在|没)` +
+		`|你为什么(?:要|不|没)|谁让你|我?没让你|我?没叫你` +
+		`|我说的是|我是说|我的意思是|我要的是|我想要的是` +
+		`|不应该|不该|应该(?:先|用|放|在|把)` +
+		`|(?:都|早就|已经|之前|刚)?说(?:了|过)(?:(?:多少|几|好几)?(?:次|遍)|不|别|要|用|先)` +
+		`|(?:搞|弄)反了|跑偏了)`)
+
+	// What follows makes it another word: 不对称, 用错误码.
+	notCorrection = map[string]string{"不对": "称等应齐外", "错": "误"}
+
+	enCorrectionLead = regexp.MustCompile(`(?i)^(?:no[,.!]\s|nope\b|wrong\b|that(?:'s|’s| is) (?:wrong|not)\b|not what i\b|i (?:said|meant)\b|` +
+		`you forgot\b|why did you\b|you (?:shouldn't|shouldn’t|should not|should have)\b|actually[, ]+no\b)`)
+
+	// Said anywhere in a message, these are a correction too.
+	cnCorrectionAny = []string{"我说的是", "我的意思是", "又忘了", "不是让你", "没让你", "谁让你", "你搞错", "你弄错",
+		"你理解错", "理解错了", "搞反了", "弄反了", "说了多少", "说过多少"}
+)
+
+// correctionMax is how much of a correcting message is kept, in characters.
+const correctionMax = 300
+
 // OptOut in a message keeps the whole session out of memory.
 const OptOut = "#不记"
 
-// Candidate is one sentence the user said that may be worth keeping.
+// Candidate is something the user said that may be worth keeping: one
+// sentence, or the opening of a message that corrects the assistant.
 type Candidate struct {
-	Sentence string
-	Message  string // the whole message it came from
-	Context  string // the assistant's reply just before
-	Session  string
-	Cwd      string
-	Time     string
+	Sentence   string
+	Message    string // the whole message it came from
+	Context    string // the assistant's reply just before
+	Session    string
+	Cwd        string
+	Time       string
+	Correction bool // the user is correcting what Context says
 }
 
 // pasted is a message that is mostly something the user pasted: code, a
@@ -92,6 +126,66 @@ func Candidates(msg string) []string {
 		if hasSignal(s) {
 			out = append(out, s)
 		}
+	}
+	return out
+}
+
+// Correction returns the opening of a message in which the user corrects the
+// assistant, in the user's own words, or "" when the message is not one. It
+// only looks at the message: whether there was a reply to correct is for the
+// caller to know.
+func Correction(msg string) string {
+	msg = strings.TrimSpace(privateRe.ReplaceAllString(msg, " "))
+	if msg == "" || pasted(msg) || strings.Contains(msg, OptOut) {
+		return ""
+	}
+	head := fillerRe.ReplaceAllString(msg, "")
+	lead := cnCorrectionLead.FindString(head)
+	for end, next := range notCorrection {
+		if r, _ := utf8.DecodeRuneInString(head[len(lead):]); strings.HasSuffix(lead, end) && strings.ContainsRune(next, r) {
+			lead = ""
+		}
+	}
+	if lead == "" {
+		lead = enCorrectionLead.FindString(head)
+	}
+	// "不对" on its own says nothing to learn from: something has to follow.
+	found := lead != "" && substance(head[len(lead):]) >= 2
+	if !found && longEnough(msg) {
+		for _, w := range cnCorrectionAny {
+			if strings.Contains(msg, w) {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return ""
+	}
+	return firstSentences(msg, correctionMax)
+}
+
+// substance counts what carries meaning in s: Chinese characters and words.
+func substance(s string) int {
+	words := strings.FieldsFunc(s, func(r rune) bool {
+		return textutil.IsCJK(r) || !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	return textutil.CJKLen(s) + len(words)
+}
+
+// firstSentences is the start of msg, whole sentences up to max characters
+// (and always the first one, cut at max if it is longer).
+func firstSentences(msg string, max int) string {
+	end := 0
+	for _, loc := range sentenceRe.FindAllStringIndex(msg, -1) {
+		if end > 0 && utf8.RuneCountInString(msg[:loc[1]]) > max {
+			break
+		}
+		end = loc[1]
+	}
+	out := strings.TrimSpace(msg[:end])
+	if rs := []rune(out); len(rs) > max {
+		out = string(rs[:max])
 	}
 	return out
 }

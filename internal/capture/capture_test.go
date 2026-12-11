@@ -67,6 +67,11 @@ func setup(t *testing.T) (config.Layers, *writer.Writer, string) {
 	os.MkdirAll(filepath.Join(l.Personal, "notes"), 0o755)
 	tr := t.TempDir()
 	t.Setenv("X_MEM_TRANSCRIPTS", tr)
+	// The periodic scan looks at every agent's recent sessions: keep it off
+	// the real ones on this machine.
+	t.Setenv("X_MEM_HOME", home)
+	t.Setenv("X_MEM_CODEX_SESSIONS", t.TempDir())
+	t.Setenv("X_MEM_ANTIGRAVITY_DIRS", t.TempDir())
 	w := writer.New(l)
 	w.Settings.Host = []string{"false"} // no host model: raw candidates
 	if err := SaveState(l, State{Enabled: true, Since: time.Now().Add(-time.Minute)}); err != nil {
@@ -159,6 +164,166 @@ echo '好的，结果如下：[{"n":1,"keep":false},{"n":2,"keep":true,"kind":"d
 	p := pending(l)[0]
 	if p.Title != "发版日" || p.Quote != "发版改到每周二上午" {
 		t.Fatalf("host output not used: %+v", p)
+	}
+}
+
+func TestCorrection(t *testing.T) {
+	yes := []string{
+		"不对，应该先跑测试再提交",
+		"不对，用 pnpm",
+		"不是，我说的是 staging 环境",
+		"你又把测试删了，测试不能删",
+		"错了，端口是 8080",
+		"等等，你改错文件了，应该改 config.yaml",
+		"不应该直接改主分支",
+		"应该先建分支再改",
+		"这个结果有问题，我说的是按周统计不是按月",
+		"No, use pnpm here",
+		"That's not what I asked for, keep the old API",
+	}
+	no := []string{
+		"不对", "又忘了", "好的", "继续", "帮我看看这个报错",
+		"不对称加密怎么实现", "用错误码区分一下这两种情况", "停用错误的配置项",
+		"这个是不是有问题", "应该是可以的", "你怎么看这个方案", "no problem, go ahead",
+		"<private>不对，应该用内部的密钥服务</private>",
+		"不对，看这个：\n```go\nfunc main() {}\n```",
+		"#不记 不对，应该先跑测试再提交",
+	}
+	for _, s := range yes {
+		if Correction(s) == "" {
+			t.Errorf("should be a correction: %s", s)
+		}
+	}
+	for _, s := range no {
+		if c := Correction(s); c != "" {
+			t.Errorf("should not be a correction: %s → %s", s, c)
+		}
+	}
+	// What is kept is the user's own words, whole sentences from the start.
+	long := "不对，应该先跑测试再提交。" + strings.Repeat("后面还有很长的一段别的话要说。", 40)
+	got := Correction(long)
+	if !strings.HasPrefix(long, got) || len([]rune(got)) > correctionMax || !strings.HasSuffix(got, "。") {
+		t.Errorf("not the opening of the message: %q", got)
+	}
+}
+
+// hostThatAnswers is a host that keeps what it was asked in a file and gives
+// a fixed answer.
+func hostThatAnswers(t *testing.T, answer string) (script, asked string) {
+	dir := t.TempDir()
+	script, asked = filepath.Join(dir, "host.sh"), filepath.Join(dir, "asked.txt")
+	os.WriteFile(script, []byte(fmt.Sprintf("#!/bin/sh\ncat > '%s'\necho '%s'\n", asked, answer)), 0o755)
+	return script, asked
+}
+
+// A correction comes a turn after the reply it answers, so the writer has
+// usually read that reply already; and what the host makes of it waits for
+// you even when capture writes on its own.
+func TestCorrectionBecomesLessonDraft(t *testing.T) {
+	l, w, tr := setup(t)
+	script, asked := hostThatAnswers(t, `[{"n":1,"keep":true,"kind":"lesson","title":"提交前先跑测试","text":"提交代码前，应该先跑一遍测试再提交。","quote":"应该先跑测试再提交"}]`)
+	w.Settings.Host = []string{script}
+	w.Settings.AutoApplyCapture = true
+	s := newSession(t, tr, "s5", "/work/app")
+	s.add("user", "帮我把登录页的校验改一下然后提交", "/work/app")
+	s.add("assistant", "改好了，已经直接提交到 main。", "/work/app")
+	AddSignal(l, Signal{Path: s.path})
+	if n, err := Run(l, w, time.Now()); n != 0 || err != nil {
+		t.Fatalf("nothing to keep in the first turn, got %d %v", n, err)
+	}
+	s.add("user", "不对，应该先跑测试再提交", "/work/app")
+	AddSignal(l, Signal{Path: s.path})
+	n, err := Run(l, w, time.Now())
+	if err != nil || n != 1 {
+		t.Fatalf("want one draft from the correction, got %d %v", n, err)
+	}
+	in, _ := os.ReadFile(asked)
+	for _, want := range []string{`"correction": true`, "不对，应该先跑测试再提交", "已经直接提交到 main"} {
+		if !strings.Contains(string(in), want) {
+			t.Errorf("the host was not given %s:\n%s", want, in)
+		}
+	}
+	ps := pending(l)
+	if len(ps) != 1 {
+		t.Fatalf("want one proposal waiting, got %d", len(ps))
+	}
+	p := ps[0]
+	if p.Kind != "lesson" || !p.Correction || p.Status != writer.Review || !strings.Contains(p.Review, "纠正") {
+		t.Fatalf("not a lesson waiting for a yes: %+v", p)
+	}
+	if p.Quote != "应该先跑测试再提交" || !strings.Contains(p.Context, "直接提交到 main") || p.Session != "claude:s5" {
+		t.Fatalf("quote, context or session lost: %+v", p)
+	}
+	if notes, _ := os.ReadDir(filepath.Join(l.Personal, "notes")); len(notes) != 0 {
+		t.Fatal("a lesson worded by the host was written without a yes")
+	}
+}
+
+// Without a host a correction is not filed: its words alone are no lesson.
+// What it says outright ("以后……一律") is still kept, as before.
+func TestCorrectionNeedsAHost(t *testing.T) {
+	l, w, tr := setup(t)
+	s := newSession(t, tr, "s6", "/work/app")
+	s.add("assistant", "改好了，已经直接提交到 main。", "/work/app")
+	s.add("user", "不对，应该先跑测试再提交", "/work/app")
+	AddSignal(l, Signal{Path: s.path})
+	if n, _ := Run(l, w, time.Now()); n != 0 || len(pending(l)) != 0 {
+		t.Fatalf("a bare correction was filed: %+v", pending(l))
+	}
+	s.add("assistant", "好，这次先跑了测试。", "/work/app")
+	s.add("user", "不对，以后提交前一律先跑测试", "/work/app")
+	AddSignal(l, Signal{Path: s.path})
+	Run(l, w, time.Now())
+	ps := pending(l)
+	if len(ps) != 1 || ps[0].Kind != "rule" || ps[0].Correction || !strings.Contains(ps[0].Text, "一律先跑测试") {
+		t.Fatalf("the rule said outright should wait as a rule: %+v", ps)
+	}
+}
+
+func TestCorrectionIsAskedAboutOnce(t *testing.T) {
+	msg := "不对，以后提交前一律先跑测试"
+	got := onceEach([]Candidate{
+		{Sentence: Correction(msg), Message: msg, Session: "s", Time: "t1", Correction: true},
+		{Sentence: Candidates(msg)[0], Message: msg, Session: "s", Time: "t1"},
+		{Sentence: "以后日志统一用 zap", Message: "以后日志统一用 zap", Session: "s", Time: "t2"},
+	})
+	if len(got) != 2 || !got[0].Correction || got[1].Time != "t2" {
+		t.Fatalf("want the correction and the other message, got %+v", got)
+	}
+}
+
+func TestRepliesKeptOnlyWhereAllowedAndNotForLong(t *testing.T) {
+	l, w, tr := setup(t)
+	st := LoadState(l)
+	st.Exclude = []string{"/work/secret"}
+	SaveState(l, st)
+	open, shut := newSession(t, tr, "s7", "/work/app"), newSession(t, tr, "s8", "/work/secret")
+	open.add("user", "看看这个配置", "/work/app")
+	open.add("assistant", "配置在 config.yaml 里。", "/work/app")
+	shut.add("user", "看看这个配置", "/work/secret")
+	shut.add("assistant", "内部服务的地址写在 secret.yaml 里。", "/work/secret")
+	AddSignal(l, Signal{Path: open.path})
+	AddSignal(l, Signal{Path: shut.path})
+	Run(l, w, time.Now())
+	cursors := map[string]*cursor{}
+	readJSON(cursorPath(l), &cursors)
+	if cursors[open.path].LastReply == "" || cursors[shut.path].LastReply != "" {
+		t.Fatalf("kept %q for the project and %q for the excluded one", cursors[open.path].LastReply, cursors[shut.path].LastReply)
+	}
+	// A long reply is kept as its start and its end.
+	if got := clip(strings.Repeat("头", 300)+strings.Repeat("尾", 300), replyHead, replyTail); len([]rune(got)) != replyHead+replyTail+2 ||
+		!strings.HasPrefix(got, "头") || !strings.HasSuffix(got, "尾") {
+		t.Fatalf("clip: %d characters", len([]rune(got)))
+	}
+	// Sessions gone quiet, or deleted, forget theirs.
+	old := time.Now().Add(-3 * replyKept)
+	os.Chtimes(open.path, old, old)
+	cursors["/no/such/session.jsonl"] = &cursor{LastReply: "x"}
+	forgetReplies(cursors, time.Now())
+	for path, c := range cursors {
+		if c.LastReply != "" {
+			t.Fatalf("still kept for %s", path)
+		}
 	}
 }
 
