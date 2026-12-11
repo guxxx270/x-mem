@@ -22,7 +22,7 @@ import (
 )
 
 // Version is reported to clients.
-var Version = "0.7.2"
+var Version = "0.7.3"
 
 // Instructions are sent to every client when it connects (Claude's desktop
 // app shows server instructions to the model; it has no hooks and no
