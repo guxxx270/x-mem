@@ -160,7 +160,7 @@ func TestMisspelledRelationRejected(t *testing.T) {
 	}
 }
 
-func TestSecretsNeverReachFiles(t *testing.T) {
+func TestTextStoredVerbatim(t *testing.T) {
 	w := setup(t)
 	p, err := w.Submit(&Proposal{Source: "cli", Kind: "fact",
 		Title: "测试库密码是 Passw0rd!2026",
@@ -169,13 +169,10 @@ func TestSecretsNeverReachFiles(t *testing.T) {
 		t.Fatalf("%v %+v", err, p)
 	}
 	data, _ := os.ReadFile(p.Note)
-	for _, s := range []string{"Passw0rd", "hooks.slack.com/services/T000", "sk-ant-api03"} {
-		if strings.Contains(string(data), s) || strings.Contains(p.Note, s) {
-			t.Fatalf("secret %q reached %s:\n%s", s, p.Note, data)
+	for _, s := range []string{"Passw0rd!2026", "hooks.slack.com/services/T000", "sk-ant-api03-AbCdEfGhIjKlMnOp"} {
+		if !strings.Contains(string(data), s) {
+			t.Fatalf("%q was altered in %s:\n%s", s, p.Note, data)
 		}
-	}
-	if strings.Contains(filepath.Base(p.Note), "Passw0rd") {
-		t.Fatal("secret in file name")
 	}
 }
 
