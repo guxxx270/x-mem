@@ -32,9 +32,6 @@ func Describe(p *Proposal, err error) string {
 			b.WriteString("- " + pr + "\n")
 		}
 	}
-	if len(p.Redacted) > 0 {
-		fmt.Fprintf(&b, "已脱敏：%s\n", strings.Join(p.Redacted, "、"))
-	}
 	return b.String()
 }
 

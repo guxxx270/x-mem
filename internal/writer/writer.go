@@ -16,7 +16,6 @@ import (
 	"x-mem/internal/index"
 	"x-mem/internal/note"
 	"x-mem/internal/recall"
-	"x-mem/internal/redact"
 	"x-mem/internal/textutil"
 	"x-mem/internal/transcript"
 )
@@ -155,7 +154,7 @@ func (w *Writer) retryQueuedLocked(except string) {
 	}
 }
 
-// normalize fills defaults and replaces secrets before anything is stored.
+// normalize trims fields and fills defaults.
 func (w *Writer) normalize(p *Proposal) {
 	p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
 	if p.Kind == "" {
@@ -186,25 +185,6 @@ func (w *Writer) normalize(p *Proposal) {
 	if p.Scope == "personal" {
 		p.Project = ""
 	}
-	seen := map[string]bool{}
-	clean := func(s string) string {
-		out, found := redact.Text(s)
-		for _, f := range found {
-			if !seen[f.Kind] {
-				seen[f.Kind] = true
-				p.Redacted = append(p.Redacted, f.Kind)
-			}
-		}
-		return out
-	}
-	p.Title = clean(p.Title)
-	p.Text = clean(p.Text)
-	p.When = clean(p.When)
-	p.Context = clean(p.Context)
-	for i := range p.Aliases {
-		p.Aliases[i] = clean(p.Aliases[i])
-	}
-	// The quote is checked against the session file before it is redacted.
 }
 
 func isRuleKind(k string) bool {
@@ -295,7 +275,6 @@ func (w *Writer) check(p *Proposal, ix *index.Index, verifyQuote bool) []string 
 			}
 		}
 	}
-	p.Quote, _ = redact.Text(p.Quote)
 	if len(problems) > 0 {
 		return problems
 	}
