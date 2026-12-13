@@ -79,6 +79,26 @@ x-mem import obsidian ~/Documents/知识库             # 正式导入
 - 时间日志、会话摘录、`90 系统文件`、目录页、未改过的模板示例页不导入；
 - 已经存在的文件不覆盖（`--force` 才覆盖），个人层是 git 仓库时自动提交一次。
 
+### 导入 Claude Code 自己的记忆
+
+Claude Code 把它在每个项目里记下的东西放在 `~/.claude/projects/<项目>/memory/`，只有它自己读。导入以后，其他应用在同一个项目里也能查到。
+
+```bash
+x-mem import claude-memory --dry-run               # 先预演：每个项目会导入哪些、跳过哪些
+x-mem import claude-memory --project ~/work/app    # 只导一个项目（项目目录，或目录名）
+x-mem import claude-memory                         # 全部导入
+```
+
+导入规则：
+
+- `user`（你是谁）变成偏好，到处生效；`feedback`（你要它怎么做）变成规则，`project` 变成项目笔记，`reference` 变成事实，这三类**只在原来那个项目的目录里生效**（笔记上带 `project:`，见下面“一条笔记”）；
+- 都放在个人层（`rules/imported/claude/<项目名>/`、`notes/imported/claude/<项目名>/`），不写进任何仓库：这些是你自己的私人记忆，不该跟着代码提交；
+- 标题取 `MEMORY.md` 里那一行的标题，没有就取 description 的第一句；description 放在正文第一行；
+- 一个文件一条笔记，整页照搬，不拆条，也不受 2000 字的限制；
+- 项目目录已经不在了的（比如临时工作区）跳过，预演里会列出来；
+- 只是复制，Claude Code 那边的文件不动，也不会跟着同步：那边后来新增的再跑一次就进来，改过的要加 `--force` 才覆盖；
+- 已经存在的文件不覆盖，个人层是 git 仓库时自动提交一次（一条 `git revert` 就能整批撤回）。
+
 ## 目录
 
 ```
@@ -123,6 +143,7 @@ source:
 - `status: draft`、`valid_until` 已过、`valid_from` 未到的笔记不生效。
 - 规则可以带触发条件：`triggers: ["Bash(git push*)"]`，`enforcement: advise`（提醒，默认）或 `block`（拦下）。
 - `sensitivity: confidential` 只进个人层，自动写进 `.gitignore`，不推远端。
+- `project: ~/work/app`：这条笔记只在这个目录（含子目录）里干活时生效，在别处查不到，会话开始时也不列。用来在个人层里放只属于某个项目、又不想提交进仓库的笔记；`x-mem status` 会说有几条属于别的项目。
 
 ## 写入、纠正、撤回
 
@@ -263,6 +284,7 @@ go run ./tools/bench -bin bin/x-mem -notes 1000
 | 三 | 纠正 agent 的话带着上一轮回复交给整理助手，长成的教训进 inbox 等确认（开了自动写入也等） | 通过 |
 | 三 | “推送前跑测试”在 git push 前注入，ls 时不出声 | 通过 |
 | 三 | 500 轮长会话，Stop 钩子耗时不随轮数增长 | 通过 |
+| 四 | 导入 Claude Code 的记忆：项目里学到的只在那个项目的目录里答得上来，别处查不到；“你是谁”到处生效 | 通过 |
 | 四 | 22 种格式的样例（含加密 PDF、无对照表的中文 CID 字体、GBK 文本）都读出正文 | 通过 |
 | 四 | 250 页中文 PDF 读取 | 约 0.2 秒，引用带页码 |
 | 四 | 知识库 22MB 文字时写一条笔记，下一次查询 | 约 50ms（不重读文档） |

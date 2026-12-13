@@ -199,3 +199,25 @@ func TestHotHooksLeaveTheKnowledgeBaseAlone(t *testing.T) {
 		t.Fatalf("session start opens the knowledge base too, found %d index files", n)
 	}
 }
+
+// A personal note kept to one project is listed and brought up there, and
+// nowhere else: it is private to you, so it is not in the project's own
+// layer, and it is about that project, so other work should not see it.
+func TestNotesForOneProjectStayThere(t *testing.T) {
+	home, proj := setup(t)
+	os.WriteFile(filepath.Join(home, "personal/rules/deploy.md"),
+		[]byte("---\nid: deploy\ntitle: 上线窗口\ntype: rule\nproject: "+proj+"\n---\n上线窗口是周二和周四晚上十点以后。\n"), 0o644)
+	other := t.TempDir()
+	if ctx := context(t, runHook(t, "start", "s1", "", other)); strings.Contains(ctx, "上线窗口") || !strings.Contains(ctx, "推送前跑全量测试") {
+		t.Fatalf("another folder should list the rules that hold everywhere, and only those:\n%s", ctx)
+	}
+	if ctx := context(t, runHook(t, "start", "s2", "", proj)); !strings.Contains(ctx, "上线窗口") {
+		t.Fatalf("the project's own session should list its rule:\n%s", ctx)
+	}
+	if ctx := context(t, runHook(t, "prompt", "s3", "上线窗口是什么时候？", other)); ctx != "" {
+		t.Fatalf("asked in another folder, the note should stay out:\n%s", ctx)
+	}
+	if ctx := context(t, runHook(t, "prompt", "s4", "上线窗口是什么时候？", filepath.Join(proj, "cmd"))); !strings.Contains(ctx, "周二和周四") {
+		t.Fatalf("asked inside the project, the note should answer:\n%s", ctx)
+	}
+}

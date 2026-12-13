@@ -36,6 +36,7 @@ type Note struct {
 	SourceSession string
 	When          string   // skill: the situation it is for
 	Sources       []string // skill: ids of the notes it grew from
+	Project       string   // folder of the one project it is for; "" holds everywhere
 	Body          string
 
 	Layer string // "personal" or "project"
@@ -68,6 +69,7 @@ func Parse(src, rel string) *Note {
 		n.Sensitivity = strings.ToLower(strings.TrimSpace(str(m["sensitivity"])))
 		n.When = strings.TrimSpace(str(m["when"]))
 		n.Sources = strList(m["sources"])
+		n.Project = strings.TrimSpace(str(m["project"]))
 		if src, ok := m["source"].(map[string]any); ok {
 			n.SourceQuote = strings.TrimSpace(str(src["quote"]))
 			n.SourceSession = strings.TrimSpace(str(src["session"]))
