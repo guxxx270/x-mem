@@ -50,6 +50,7 @@ const usage = `x-mem：给编程 agent 用的本地记忆
   x-mem reindex                   删掉索引重建（平时不需要）
   x-mem eval <题集.json>          跑回归题集
   x-mem import obsidian <库目录>  从 Obsidian 笔记库导入（--dry-run 先预演）
+  x-mem import claude-memory      从 Claude Code 自己的记忆导入，各归各的项目（--dry-run 先预演，--project 只导一个项目）
   x-mem kb add <目录> [--exclude 子目录]   把资料文件夹登记成知识库：能查、带出处（PDF 带页码），不算记忆
                                   认 Markdown、Word（docx/doc）、PDF、Excel（xlsx/xls）、PowerPoint（pptx/ppt）、
                                   WPS/LibreOffice（odt/ods/odp）、EPUB、RTF、HTML、txt/csv（含 GBK 编码）

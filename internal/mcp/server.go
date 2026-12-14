@@ -366,9 +366,12 @@ func Describe(ix *index.Index, d *index.Doc) string {
 	var b strings.Builder
 	b.WriteString(inject.Header + "\n\n")
 	fmt.Fprintf(&b, "%s\nid=%s 类型=%s 出处=%s\n", n.Title, n.ID, n.Type, inject.Source(d))
-	if d.Active {
+	switch {
+	case d.Active:
 		b.WriteString("状态：生效中\n")
-	} else {
+	case d.Elsewhere():
+		b.WriteString("状态：在这里不生效（" + d.Reason + "）\n")
+	default:
 		b.WriteString("状态：不再生效（" + d.Reason + "）\n")
 	}
 	if len(n.Aliases) > 0 {
@@ -418,7 +421,7 @@ func Describe(ix *index.Index, d *index.Doc) string {
 func Status(l config.Layers, ix *index.Index) string {
 	var b strings.Builder
 	counts := map[string][2]int{}
-	problems := 0
+	problems, elsewhere := 0, 0
 	for _, d := range ix.Docs {
 		c := counts[d.Layer]
 		c[0]++
@@ -426,11 +429,18 @@ func Status(l config.Layers, ix *index.Index) string {
 			c[1]++
 		}
 		counts[d.Layer] = c
+		if d.Elsewhere() && d.Layer == "personal" {
+			elsewhere++
+		}
 		if d.Layer != "kb" {
 			problems += len(d.Problems) + len(d.NoteProblems)
 		}
 	}
-	fmt.Fprintf(&b, "个人层：%s（%d 条笔记，%d 条生效）\n", l.Personal, counts["personal"][0], counts["personal"][1])
+	fmt.Fprintf(&b, "个人层：%s（%d 条笔记，%d 条生效", l.Personal, counts["personal"][0], counts["personal"][1])
+	if elsewhere > 0 {
+		fmt.Fprintf(&b, "，%d 条属于别的项目", elsewhere)
+	}
+	b.WriteString("）\n")
 	if l.Project != "" {
 		fmt.Fprintf(&b, "项目层：%s（%d 条笔记，%d 条生效）\n", l.Project, counts["project"][0], counts["project"][1])
 	} else {

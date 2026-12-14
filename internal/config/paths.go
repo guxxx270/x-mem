@@ -20,6 +20,7 @@ type Layers struct {
 	Personal string // Home/personal
 	State    string // Home/state (never in git)
 	Project  string // <repo>/.x-mem, or "" outside a project
+	Cwd      string // the folder being worked in: decides which one-project notes hold
 	KB       []KB   // knowledge-base folders: reference material, searchable, never written
 }
 
@@ -154,6 +155,9 @@ func Resolve(cwd string) (Layers, error) {
 		State:    filepath.Join(home, "state"),
 		KB:       LoadKB(home),
 	}
+	if cwd != "" {
+		l.Cwd, _ = filepath.Abs(cwd)
+	}
 	if p := os.Getenv("X_MEM_PROJECT"); p != "" {
 		l.Project, _ = filepath.Abs(p)
 		return l, nil
@@ -184,6 +188,40 @@ func FindProject(dir, home string) string {
 		}
 		dir = parent
 	}
+}
+
+// Inside reports whether dir is the folder root or somewhere below it. root
+// may be written from the home folder (~/work/app), so a note naming it
+// reads the same on every machine laid out alike.
+func Inside(dir, root string) bool {
+	if dir == "" || strings.TrimSpace(root) == "" {
+		return false
+	}
+	dir, root = expand(dir), expand(root)
+	if below(dir, root) {
+		return true
+	}
+	// The same folder by another name: /tmp and /private/tmp, a linked checkout.
+	d, err1 := filepath.EvalSymlinks(dir)
+	r, err2 := filepath.EvalSymlinks(root)
+	return err1 == nil && err2 == nil && below(d, r)
+}
+
+func below(dir, root string) bool {
+	rel, err := filepath.Rel(root, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Short writes a folder under the home folder as ~/…, the way Inside reads it.
+func Short(dir string) string {
+	h, err := os.UserHomeDir()
+	if err != nil || h == "" {
+		return dir
+	}
+	if rel, err := filepath.Rel(h, dir); err == nil && rel != "." && below(dir, h) {
+		return "~/" + filepath.ToSlash(rel)
+	}
+	return dir
 }
 
 // RepoRoot returns the nearest ancestor of dir that holds a .git entry.

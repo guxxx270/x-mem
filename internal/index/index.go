@@ -34,7 +34,7 @@ import (
 	"x-mem/internal/textutil"
 )
 
-const formatVersion = 8
+const formatVersion = 9
 
 // ExtractInline makes Open read documents that have no cached text yet
 // (x-mem kb add, reindex). Otherwise they wait for a background run, so a
@@ -63,6 +63,7 @@ type Doc struct {
 	Session                           string   // source.session: the conversation it came from
 	When                              string   // skill: the situation it is for
 	Sources                           []string // skill: the notes it grew from
+	Project                           string   // the one project folder it is for
 	Relations                         []note.Relation
 	Size, MTime                       int64
 
@@ -85,6 +86,8 @@ type Doc struct {
 	TextFile string // a document read into the text cache: where its text is
 	Unread   string // why a document has no text (yet): it is then not in force
 	Waiting  bool   // its text has not been read yet
+
+	elsewhere bool // out of force here: it is for another project
 
 	once sync.Once
 	note *note.Note
@@ -138,6 +141,7 @@ func Open(l config.Layers) (*Index, error) {
 	if err != nil {
 		return nil, err
 	}
+	keepToProject(mem.Docs, l.Cwd)
 	ix := &Index{mem: mem, Day: today}
 	if kbL := KBLayers(l); len(kbL.KB) > 0 {
 		kb, err := openPart(kbL, today, true)
@@ -153,6 +157,31 @@ func Open(l config.Layers) (*Index, error) {
 	ix.combine()
 	return ix, nil
 }
+
+// keepToProject takes out of force the notes written for one project when
+// the work is somewhere else. Every folder without a project layer of its
+// own shares one cache, so this is decided on each load, not when the cache
+// is built: there such a note is indexed like any other.
+func keepToProject(docs []*Doc, cwd string) {
+	inside := map[string]bool{}
+	for _, d := range docs {
+		if d.Project == "" || !d.Active {
+			continue
+		}
+		in, seen := inside[d.Project]
+		if !seen {
+			in = config.Inside(cwd, d.Project)
+			inside[d.Project] = in
+		}
+		if !in {
+			d.Active, d.Reason, d.elsewhere = false, "只在项目 "+d.Project+" 里生效", true
+		}
+	}
+}
+
+// Elsewhere reports whether the note is out of force only because it is for
+// another project than the one being worked in.
+func (d *Doc) Elsewhere() bool { return d.elsewhere }
 
 // OpenMemory loads the memory alone (personal and project notes), leaving
 // the knowledge base where it is. The per-message and per-tool-call hooks
@@ -397,7 +426,8 @@ func build(l config.Layers, sigs []sig, today string, kb bool) (*part, error) {
 			Aliases: n.Aliases, Triggers: n.Triggers, Relations: n.Relations,
 			Enforcement: n.Enforcement, Sensitivity: n.Sensitivity,
 			Links: n.Links(), Session: n.SourceSession, When: n.When, Sources: n.Sources,
-			Size: s.size, MTime: s.mtime, NoteProblems: n.Problems,
+			Project: n.Project,
+			Size:    s.size, MTime: s.mtime, NoteProblems: n.Problems,
 			Suspicious: note.Suspicious(n.Title + "\n" + n.Body),
 			TextFile:   textFile, Unread: unread, Waiting: waiting,
 			note: n,

@@ -37,10 +37,11 @@ type Planned struct {
 	Title   string
 	Type    string
 	Aliases []string
+	Project string // the one project folder the note is for, "" when it holds everywhere
 	Content string
 }
 
-// Skipped is a vault page the import leaves out, with the reason.
+// Skipped is a page the import leaves out, with the reason.
 type Skipped struct {
 	From   string
 	Reason string
